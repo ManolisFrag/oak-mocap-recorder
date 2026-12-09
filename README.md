@@ -59,7 +59,9 @@ it is close to the limits of a shared hub or a smaller MacBook; the panel warns 
 5. **Double-click** any sign in the list to record it again. The old take is moved to `_discarded/` only when the new one
    is accepted.
 6. **Add a gloss on the spot:** type it under the list (e.g. `HOUSE_2`) and press Enter or **+ Add**. It is inserted
-   right after the current sign and becomes the next one to record. It's saved in the session (`progress.json` and
+   right after the most recently recorded sign and becomes the next one to record.
+   **Delete a gloss:** right-click it → Delete (or select it and press ⌫). If it was recorded, the recording is moved to
+   `_discarded/`. It's saved in the session (`progress.json` and
    `signs.txt`). Existing folder numbers never change; the new gloss gets the next free number.
 7. **Filter:** type in the box above the list to show only matching glosses (case and accents are ignored).
 8. **⟳ Refresh** re-reads the session folder after manual changes:
@@ -70,6 +72,17 @@ it is close to the limits of a shared hub or a smaller MacBook; the panel warns 
    **Open session…** resumes any earlier session folder.
    A take that was waiting for review is moved to `_discarded/`.
 10. **Clear list** ends the session (all files are kept) and returns to free recording.
+
+### Session log
+`<participant>_session_log.txt` is saved in the session folder whenever a session ends or pauses: Clear list, opening
+another session, the last sign accepted, or quitting the app. It contains the settings, the cameras, a table of every gloss
+(recorded or not, number of takes, duration, dropped frames, reference media), deleted glosses, and every event from
+the log panel. Resuming later appends a new section to the same file.
+
+### Window
+* Double-click the divider between the side panel and the cameras to hide the panel; double-click again to bring it back.
+* The dot in front of "Free disk" is green (≥ 15 GB free), yellow (< 15 GB) or red (< 5 GB). Starting a recording
+  on red asks for confirmation.
 
 ### Participant screen (second display)
 Connect a second display set to **extend** the desktop (not mirror). In **Participant screen**, tick "Show gloss and
@@ -154,6 +167,7 @@ Note: rgb.mp4 and depth.mkv start at different frames (because of the pre-roll),
 .venv/bin/python tests/test_settings_defaults.py # recommended defaults, warnings, one-time prompt
 .venv/bin/python tests/test_view_depth.py       # depth preview colours
 .venv/bin/python tests/test_media.py            # media matching, looping video, participant screen states
+.venv/bin/python tests/test_ui_extras.py        # side panel collapse, disk LED
 "dist/OAK Mocap Recorder.app/Contents/MacOS/OAK Mocap Recorder" --selftest
 ```
 

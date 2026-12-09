@@ -117,8 +117,48 @@ def test_add_and_refresh():
         print("add / refresh ok:", s.signs)
 
 
+def test_delete_and_add_position():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        lst = root / "list.txt"
+        lst.write_text("A\nB\nC\nB\nD\n", encoding="utf-8")          # second B becomes B_2
+        s, _ = SignSession.create(root / "rec", "P01", lst)
+        assert s.signs == ["A", "B", "C", "B_2", "D"]
+        # nothing recorded yet: a new gloss goes at the current position and becomes current
+        s.current = 2
+        assert s.add_sign("X") == 2 and s.signs == ["A", "B", "X", "C", "B_2", "D"] and s.current == 2
+        # record A then C, then re-record A: "most recently recorded" is A
+        for i in (0, 3, 0):
+            t = s.pending_take_dir(i); _fake_take(t, s.file_tag(i)); s.accept(i, t)
+        assert s.last_recorded() == 0
+        s.current = 4
+        assert s.add_sign("Y") == 1 and s.signs[:3] == ["A", "Y", "B"] and s.current == 1
+        # delete a recorded gloss: take folder -> _discarded, line removed from signs.txt
+        i = s.find("C"); folder = s.folder(i)
+        moved = s.delete_sign(i)
+        assert moved is not None and moved.parent.name == "_discarded" and not (s.dir / folder).exists()
+        assert "C" not in s.signs and "C" not in (s.dir / "signs.txt").read_text(encoding="utf-8").split()
+        # delete the renamed duplicate B_2: its "B" line (the second one) must go, the first B stays
+        s.delete_sign(s.find("B_2"))
+        lines = (s.dir / "signs.txt").read_text(encoding="utf-8").split()
+        assert lines.count("B") == 1 and "B" in s.signs
+        assert s.refresh()["added"] == [], "refresh must not bring deleted glosses back"
+        # current follows: deleting a sign above the current one keeps the same current sign
+        s.current = s.find("D"); s.delete_sign(s.find("Y"))
+        assert s.name(s.current) == "D"
+        assert len(s.data["deleted"]) == 3
+        while len(s) > 1:
+            s.delete_sign(0)
+        try:
+            s.delete_sign(0); raise AssertionError("deleted the last gloss")
+        except ValueError:
+            pass
+        print("delete / add position ok")
+
+
 if __name__ == "__main__":
     test_parse_and_names()
     test_session_flow()
     test_add_and_refresh()
+    test_delete_and_add_position()
     print("ALL OK")

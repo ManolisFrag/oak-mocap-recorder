@@ -149,12 +149,19 @@ def main():
     assert len(visible) == 1 and "ΨΩΜΙ" in visible[0], visible
     win.filter_edit.clear()
 
-    # add a gloss right after the current sign (ΝΕΡΟ) -> becomes current and flashes
+    # add a gloss: goes right after the most recently recorded sign (ΓΕΙΑ ΣΟΥ) -> becomes current
     pump(app, 2.1)
     win.add_edit.setText("ΝΕΡΟ_2"); win._add_gloss()
-    assert win.signs.signs == ["ΓΕΙΑ ΣΟΥ", "ΝΕΡΟ", "ΝΕΡΟ_2", "ΨΩΜΙ"] and win.signs.current == 2
+    assert win.signs.signs == ["ΓΕΙΑ ΣΟΥ", "ΝΕΡΟ_2", "ΝΕΡΟ", "ΨΩΜΙ"] and win.signs.current == 1
     assert win.flash.isVisible() and "ΝΕΡΟ_2" in win.flash.text() and win.add_edit.text() == ""
-    assert win.sign_list.item(2).text().startswith("▶")
+    assert win.sign_list.item(1).text().startswith("▶")
+
+    # delete a gloss (ΨΩΜΙ) from the list; it was never recorded
+    QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+    win._delete_gloss(3)
+    assert win.signs.signs == ["ΓΕΙΑ ΣΟΥ", "ΝΕΡΟ_2", "ΝΕΡΟ"] and win.signs.current == 1
+    assert "ΨΩΜΙ" not in (sess.dir / "signs.txt").read_text(encoding="utf-8")
+    QMessageBox.question = staticmethod(_no_modal)
     print("filter / add ok")
     if SHOTS:
         win.filter_edit.setText("νερ"); app.processEvents()
@@ -165,24 +172,32 @@ def main():
     shutil.rmtree(final)
     win._refresh_from_disk()
     assert win.signs.status(0) == "pending" and win.sign_list.item(0).text().startswith("·")
-    assert win.signs.current == 2   # current sign unchanged
+    assert win.signs.current == 1   # current sign unchanged
     print("refresh ok")
     pump(app, 2.1)
 
-    # interrupt: close window, reopen and resume
+    # interrupt: close window -> session log written; reopen and resume
     win.workers.clear(); win.close()
+    log = sess.dir / "P01_session_log.txt"
+    text = log.read_text(encoding="utf-8")
+    assert "Participant : P01" in text and "(app closed)" in text and "Events:" in text, text[:400]
+    assert "ΓΕΙΑ ΣΟΥ" in text and "Accepted 'ΓΕΙΑ ΣΟΥ'" in text and "Deleted gloss 'ΨΩΜΙ'" in text
+    assert "Deleted glosses:" in text and "ΝΕΡΟ_2 (+)" in text
     win2 = MainWindow(); win2.discover_timer.stop()
     pump(app, 0.6)
-    assert len(PROMPTS) == 1 and "sign 3 / 4" in PROMPTS[0] and "ΝΕΡΟ_2" in PROMPTS[0], PROMPTS
+    assert len(PROMPTS) == 1 and "sign 2 / 3" in PROMPTS[0] and "ΝΕΡΟ_2" in PROMPTS[0], PROMPTS
     assert win2.signs is None  # "Not now" keeps free mode
     win2._open_sign_session(str(sess.dir))
-    assert win2.signs.current == 2 and win2.signs.n_accepted == 0
+    assert win2.signs.current == 1 and win2.signs.n_accepted == 0
     items = [win2.sign_list.item(i).text() for i in range(win2.sign_list.count())]
-    assert items[2].startswith("▶") and "ΝΕΡΟ_2" in items[2], items
+    assert items[1].startswith("▶") and "ΝΕΡΟ_2" in items[1], items
     if SHOTS:
         pump(app, 2.1); win2.grab().save(str(SHOTS / "4_resumed.png"))
     print("resume ok:", items)
     win2.close()
+    text = log.read_text(encoding="utf-8")
+    assert text.count("OAK Mocap Recorder") == 2, "resumed session must append a second section"
+    print("session log ok:", log.name)
     print("ALL OK")
 
 

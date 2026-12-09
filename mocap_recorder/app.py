@@ -17,15 +17,16 @@ from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QFontMetrics, QGuiApplication, QImage, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
                                QGridLayout, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
+                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QSplitter,
-                               QVBoxLayout, QWidget)
+                               QSplitterHandle, QVBoxLayout, QWidget)
 
 from . import __version__
 from .devices import camera_name, discover_devices, load_config, safe_name, save_config
 from .media import is_video
 from .participant import ParticipantWindow
 from .review import TakeReviewDialog
+from .sessionlog import write_section
 from .signlist import PROGRESS_FILE, SignSession, gloss_key
 from .settings import (ANTI_BANDING, CODECS, DEPTH_PRESETS, FPS_OPTIONS, MONO_RESOLUTIONS, RGB_RESOLUTIONS,
                        SETTINGS_VERSION, STREAMS, Settings)
@@ -39,6 +40,43 @@ def now_us() -> int:
     import depthai as dai
     from datetime import timedelta
     return dai.Clock.now() // timedelta(microseconds=1)
+
+
+class _SideHandle(QSplitterHandle):
+    def mouseDoubleClickEvent(self, e):
+        self.splitter().toggle_side()
+
+
+class SideSplitter(QSplitter):
+    """Horizontal splitter; double-clicking the divider hides/shows the left panel."""
+    toggled = Signal(bool)  # True = collapsed
+
+    def __init__(self):
+        super().__init__(Qt.Horizontal)
+        self.setHandleWidth(9)
+        self.setChildrenCollapsible(True)
+        self._side_width = 360
+        self.setStyleSheet("QSplitter::handle { background: palette(mid); border-radius: 3px; margin: 40px 2px; }")
+
+    def createHandle(self):
+        h = _SideHandle(self.orientation(), self)
+        h.setToolTip("Double-click to hide or show the side panel")
+        return h
+
+    def collapsed(self) -> bool:
+        return self.sizes()[0] == 0
+
+    def toggle_side(self, collapse: bool | None = None):
+        sizes = self.sizes()
+        total = sum(sizes)
+        collapse = (sizes[0] > 0) if collapse is None else collapse
+        if collapse:
+            if sizes[0] > 0:
+                self._side_width = sizes[0]
+            self.setSizes([0, total])
+        else:
+            self.setSizes([self._side_width, max(total - self._side_width, 100)])
+        self.toggled.emit(collapse)
 
 
 class _Bridge(QObject):
@@ -132,6 +170,8 @@ class MainWindow(QMainWindow):
         self.signs: SignSession | None = None   # active sign-list session (None = free mode)
         self._flashing = False
         self._reviewing = False
+        self._sess_events: list = []          # (time, level, text) for the session log
+        self._sess_started = datetime.now()
         self.participant: ParticipantWindow | None = None   # full-screen window on a second display
         self._countdown = 0                                # seconds left before recording starts
         self._bridge = _Bridge()
@@ -193,11 +233,16 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.rec_btn)
         root.addLayout(bar)
 
+        self.disk_led = QLabel("●")
+        self.disk_led.setStyleSheet("color:#8e8e93; font-size:18px;")
         self.disk_lbl = QLabel("")
         self.disk_lbl.setStyleSheet("color: #888;")
-        root.addWidget(self.disk_lbl)
+        disk_row = QHBoxLayout()
+        disk_row.addWidget(self.disk_led)
+        disk_row.addWidget(self.disk_lbl, 1)
+        root.addLayout(disk_row)
 
-        split = QSplitter(Qt.Horizontal)
+        split = self.side_split = SideSplitter()
         split.addWidget(self._build_side_panel())
         right = QSplitter(Qt.Vertical)
         self.stage = QWidget()
@@ -234,6 +279,9 @@ class MainWindow(QMainWindow):
         right.setSizes([700, 140])
         split.addWidget(right)
         split.setSizes([360, 1140])
+        if self.cfg.get("side_panel_collapsed"):
+            QTimer.singleShot(0, lambda: split.toggle_side(True))
+        split.toggled.connect(self._side_toggled)
         root.addWidget(split, 1)
         self.setCentralWidget(central)
 
@@ -423,13 +471,31 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.log_msg(f"Could not save config: {e}")
 
-    def log_msg(self, text: str, level: str = "info"):
+    def log_msg(self, text: str, level: str = "info", record: bool = True):
         color = {"info": None, "warn": "#ff9500", "error": "#ff3b30"}[level]
         ts = datetime.now().strftime("%H:%M:%S")
         style = f" style='color:{color}'" if color else ""   # info uses the theme's text colour
         self.log.appendHtml(f"<span{style}>[{ts}] {text}</span>")
         if self.session is not None and level in ("warn", "error"):
             self.session["events"].append({"time": datetime.now().isoformat(), "level": level, "msg": text})
+        if record and getattr(self, "signs", None) is not None:
+            self._sess_events.append((datetime.now(), level, text))
+
+    def _write_session_log(self, reason: str, force: bool = False):
+        """Append a section to <participant>_session_log.txt (only if something happened since the last one)."""
+        sess = self.signs
+        if sess is None or not (self._sess_events or force):
+            return
+        cams = [{"name": w["name"], "id": d, "product": (w.get("info") or {}).get("product", "?"),
+                 "usb": (w.get("info") or {}).get("usb_speed", "?")} for d, w in self.workers.items()]
+        try:
+            path = write_section(sess, self._sess_started, reason, __version__, self.settings.to_dict(),
+                                 cams, self._sess_events)
+            self.log_msg(f"Session log saved → {path}", record=False)
+        except Exception as e:
+            self.log_msg(f"Could not write the session log: {e}", "error", record=False)
+        self._sess_events = []
+        self._sess_started = datetime.now()
 
     def _update_estimates(self, s: Settings | None = None):
         s = s or self.settings
@@ -444,9 +510,21 @@ class MainWindow(QMainWindow):
                                   f"{mbps:.0f} MB/s   •   ≈ {minutes:.0f} min of recording available")
             self.disk_lbl.setStyleSheet("color: %s;" % ("#ff3b30" if minutes < 10 else "#888"))
             self._free_minutes = minutes
+            self._free_gb = free
+            if free < 5:
+                led, tip = "#ff3b30", "Less than 5 GB free — free up space before recording"
+            elif free < 15:
+                led, tip = "#ffcc00", "Less than 15 GB free — enough for a short session only"
+            else:
+                led, tip = "#34c759", "15 GB or more free"
+            self.disk_led.setStyleSheet(f"color:{led}; font-size:18px;")
+            self.disk_led.setToolTip(f"{tip} ({free:.1f} GB on this disk)")
         except Exception:
             self.disk_lbl.setText("Choose a valid output folder")
             self._free_minutes = 0
+            self._free_gb = 0
+            self.disk_led.setStyleSheet("color:#8e8e93; font-size:18px;")
+            self.disk_led.setToolTip("Unknown free space")
 
     # ------------------------------------------------------------------ sign list
     def _build_sign_group(self) -> QWidget:
@@ -499,6 +577,12 @@ class MainWindow(QMainWindow):
         self.sign_list.setMinimumHeight(220)
         self.sign_list.setToolTip("Double-click a sign to record (or re-record) it")
         self.sign_list.itemDoubleClicked.connect(self._jump_to_sign)
+        self.sign_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.sign_list.customContextMenuRequested.connect(self._sign_menu)
+        for key in (Qt.Key_Delete, Qt.Key_Backspace):
+            QShortcut(QKeySequence(key), self.sign_list, context=Qt.WidgetShortcut,
+                      activated=lambda: self.sign_list.currentItem() and
+                      self._delete_gloss(self.sign_list.currentItem().data(Qt.UserRole)))
         v.addWidget(self.sign_list)
         self.add_row = QWidget()
         add = QHBoxLayout(self.add_row)
@@ -743,8 +827,14 @@ class MainWindow(QMainWindow):
         for w in (self.refresh_btn, self.add_edit, self.add_btn, self.media_btn):
             w.setEnabled(idle and self.signs is not None)
 
-    def _set_sign_session(self, sess: SignSession | None):
+    def _set_sign_session(self, sess: SignSession | None, reason: str = "another session was opened"):
+        if self.signs is not None and sess is not self.signs:
+            self._write_session_log(reason)
         self.signs = sess
+        self._sess_events, self._sess_started = [], datetime.now()
+        if sess is not None:
+            self._sess_events.append((datetime.now(), "info",
+                                      f"Session {sess.participant or sess.dir.name} opened — {sess.progress_text}"))
         if sess is None:
             self.cfg.pop("sign_session", None)
         else:
@@ -840,7 +930,7 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Clear list", msg) != QMessageBox.Yes:
             return
         self.log_msg(f"Session {self.signs.participant} cleared ({self.signs.progress_text})")
-        self._set_sign_session(None)
+        self._set_sign_session(None, reason="list cleared")
 
     def _jump_to_sign(self, item: QListWidgetItem):
         sess = self.signs
@@ -857,6 +947,45 @@ class MainWindow(QMainWindow):
         self._refresh_sign_ui()
         self._update_rec_enabled()
         self._flash_current()
+
+    def _sign_menu(self, pos):
+        item = self.sign_list.itemAt(pos)
+        if item is None or self.signs is None or not self.sign_list.isEnabled():
+            return
+        i = item.data(Qt.UserRole)
+        menu = QMenu(self)
+        rec = menu.addAction("Record this sign")
+        rec.triggered.connect(lambda: self._jump_to_sign(item))
+        menu.addSeparator()
+        dele = menu.addAction(f"Delete “{self.signs.name(i)}”…")
+        dele.triggered.connect(lambda: self._delete_gloss(i))
+        menu.exec(self.sign_list.viewport().mapToGlobal(pos))
+
+    def _delete_gloss(self, i: int):
+        sess = self.signs
+        if sess is None or self.recording or self._reviewing or self._countdown or not (0 <= i < len(sess)):
+            return
+        name, recorded = sess.name(i), sess.status(i) == "accepted"
+        msg = f"Delete the gloss '{name}' from the list?"
+        if recorded:
+            msg += "\n\nIt has been recorded: the recording is moved to the _discarded folder (not deleted)."
+        if QMessageBox.question(self, "Delete gloss", msg) != QMessageBox.Yes:
+            return
+        was_current = i == sess.current
+        try:
+            moved = sess.delete_sign(i)
+        except Exception as e:
+            QMessageBox.warning(self, "Cannot delete", str(e))
+            return
+        self.log_msg(f"Deleted gloss '{name}'" + (f" — recording moved to {moved}" if moved else ""), "warn")
+        self._refresh_sign_ui()
+        self._update_rec_enabled()
+        if was_current:
+            self._flash_current()
+
+    def _side_toggled(self, collapsed: bool):
+        self.cfg["side_panel_collapsed"] = collapsed
+        self._save_cfg()
 
     def _apply_filter(self, *_):
         key = gloss_key(self.filter_edit.text())
@@ -971,6 +1100,9 @@ class MainWindow(QMainWindow):
                     tj.write_text(tj.read_text(encoding="utf-8").replace(str(take_dir), str(final)),
                                   encoding="utf-8")
                 self.log_msg(f"✓ Accepted '{sess.name(i)}' → {final.name}")
+                if sess.complete:
+                    self.log_msg(f"All {len(sess)} signs recorded")
+                    self._write_session_log("all signs recorded")
                 nxt = sess.next_pending(i)
                 if nxt is not None:
                     sess.current = nxt
@@ -1314,7 +1446,12 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Folder not writable", f"{root}\n{e}")
             return False
         self._update_estimates()
-        if getattr(self, "_free_minutes", 0) < 5:
+        if getattr(self, "_free_gb", 0) < 5:
+            if QMessageBox.question(self, "Disk almost full",
+                                    f"Only {self._free_gb:.1f} GB free on this disk (red). Record anyway?"
+                                    ) != QMessageBox.Yes:
+                return False
+        elif getattr(self, "_free_minutes", 0) < 5:
             if QMessageBox.question(self, "Low disk space",
                                     f"Only ~{self._free_minutes:.0f} min of recording fit on this disk. Continue?"
                                     ) != QMessageBox.Yes:
@@ -1464,6 +1601,7 @@ class MainWindow(QMainWindow):
                 QApplication.processEvents()
                 self._poll()
                 time.sleep(0.05)
+        self._write_session_log("app closed")
         self._save_cfg()
         for did in list(self.workers):
             self._stop_worker(did)

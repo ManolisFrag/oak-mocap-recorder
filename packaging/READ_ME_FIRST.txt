@@ -44,7 +44,10 @@ RECORDING A SIGN LIST
    Discard (Backspace) = record the same sign again
 5. To redo a sign later, double-click it in the list.
    - To record an extra gloss (e.g. HOUSE_2), type it in the box under the list
-     and press Enter. It becomes the next sign to record.
+     and press Enter. It goes right after the last recorded sign and becomes
+     the next sign to record.
+   - To delete a gloss, right-click it > Delete. A recording of it is moved to
+     the "_discarded" folder, never deleted.
    - To find a gloss, type part of it in the filter box above the list.
    - If you delete a take's folder in Finder, click "Refresh": that sign shows
      as not recorded again.
@@ -69,6 +72,12 @@ WHERE THE FILES GO
 Discarded takes are kept in the "_discarded" folder.
 
 TIPS
+- The coloured dot before "Free disk" shows the space left: green is fine,
+  yellow means under 15 GB, red under 5 GB.
+- Double-click the thin divider next to the left panel to hide it and give the
+  cameras more room. Double-click it again to bring the panel back.
+- A session log (<participant>_session_log.txt) is saved in the session folder
+  whenever you clear the list, open another session, finish the list or quit.
 - The default settings are tuned for a steady 30 fps with 3 cameras on one USB
   hub. If you change things and frames start dropping, click
   "Recommended settings (stable 30 fps)" to go back.

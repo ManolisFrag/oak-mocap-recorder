@@ -58,21 +58,28 @@ def parse_sign_file(path: Path) -> tuple[list[str], list[str]]:
     text, enc = _read_text(path)
     if enc != "utf-8-sig":
         warnings.append(f"File is not UTF-8; read it as {enc}. Check that the sign names look right.")
-    signs, seen = [], {}
-    for line in text.splitlines():
+    signs = []
+    for _, name, renamed_from in _parse_lines(text.splitlines()):
+        if renamed_from:
+            warnings.append(f"Duplicate sign '{renamed_from}' renamed to '{name}'.")
+        signs.append(name)
+    return signs, warnings
+
+
+def _parse_lines(lines: list[str]):
+    """Yield (line index, gloss name, original name if renamed as a duplicate)."""
+    seen = {}
+    for k, line in enumerate(lines):
         s = unicodedata.normalize("NFC", line.strip())
         if not s or s.startswith("#"):
             continue
         key = s.casefold()
         if key in seen:
             seen[key] += 1
-            new = f"{s}_{seen[key]}"
-            warnings.append(f"Duplicate sign '{s}' renamed to '{new}'.")
-            s = new
+            yield k, f"{s}_{seen[key]}", s
         else:
             seen[key] = 1
-        signs.append(s)
-    return signs, warnings
+            yield k, s, None
 
 
 def _unique(path: Path) -> Path:
@@ -250,20 +257,72 @@ class SignSession:
         tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")   # always rewritten as UTF-8
         tmp.replace(self.dir / "signs.txt")
 
+    @staticmethod
+    def _drop_line(lines: list[str], name: str) -> bool:
+        """Remove the signs.txt line that parses to `name` (duplicates are renamed _2, _3 by the parser)."""
+        for k, parsed, _ in _parse_lines(lines):
+            if parsed == name:
+                del lines[k]
+                return True
+        return False
+
+    def last_recorded(self) -> int | None:
+        """Index of the most recently accepted sign."""
+        folder = self.data.get("last_accepted")
+        idx = next((i for i, s in enumerate(self.data["signs"])
+                    if s["folder"] == folder and s["status"] == "accepted"), None)
+        if idx is None:   # e.g. older sessions, or that take was deleted: use the latest timestamp
+            done = [(s["accepted_at"] or "", i) for i, s in enumerate(self.data["signs"]) if s["status"] == "accepted"]
+            idx = max(done)[1] if done else None
+        return idx
+
     def add_sign(self, name: str, after: int | None = None) -> int:
-        """Insert a new gloss after index `after` (default: the current sign) and make it current.
+        """Insert a new gloss and make it current. By default it goes right after the most recently
+        recorded sign (or at the current position if nothing is recorded yet).
         Existing folder numbers never change; the new one gets the next free number."""
         name = unicodedata.normalize("NFC", name.strip())
         if not name or name.startswith("#"):
             raise ValueError("Type a gloss first.")
         if self.find(name) is not None:
             raise ValueError(f"'{name}' is already in the list.")
-        pos = (self.current if after is None else after) + 1
+        if after is None:
+            last = self.last_recorded()
+            pos = last + 1 if last is not None else self.current
+        else:
+            pos = after + 1
         self.data["signs"].insert(pos, self._new_entry(name, added=True))
         self.data["current"] = pos
         self._write_signs_txt(self._signs_txt_lines() + [name])
         self.save()
         return pos
+
+    def delete_sign(self, i: int) -> Path | None:
+        """Remove a gloss from the list and signs.txt. A recorded take is moved to _discarded (returned)."""
+        if len(self) <= 1:
+            raise ValueError("The list must keep at least one gloss — use Clear list to end the session.")
+        s = self.data["signs"][i]
+        moved = None
+        take = self.dir / s["folder"]
+        if take.is_dir():
+            moved = self._to_discarded(take, f"{s['folder']}_deleted_{datetime.now():%H%M%S}")
+        lines = self._signs_txt_lines()
+        if self._drop_line(lines, s["name"]):
+            self._write_signs_txt(lines)
+        del self.data["signs"][i]
+        deleted = self.data.setdefault("deleted", [])
+        deleted.append({"name": s["name"], "folder": s["folder"], "status": s["status"],
+                        "deleted_at": datetime.now().isoformat(timespec="seconds"),
+                        "moved_to": str(moved) if moved else None})
+        cur = self.current
+        if i < cur or cur >= len(self):
+            cur -= 1
+        self.data["current"] = max(cur, 0)
+        if self.status(self.current) == "accepted":
+            nxt = self.next_pending(self.current - 1 if self.current else len(self) - 1)
+            if nxt is not None:
+                self.data["current"] = nxt
+        self.save()
+        return moved
 
     def refresh(self) -> dict:
         """Re-sync with the disk after manual changes. Returns what changed:
@@ -280,10 +339,7 @@ class SignSession:
             if s["status"] == "accepted" and not exists:
                 if s.get("added"):
                     report["removed"].append(s["name"])
-                    for k in range(len(txt) - 1, -1, -1):        # drop its line from signs.txt
-                        if unicodedata.normalize("NFC", txt[k].strip()) == s["name"]:
-                            del txt[k]
-                            break
+                    self._drop_line(txt, s["name"])        # drop its line from signs.txt
                     continue
                 s["status"], s["accepted_at"] = "pending", None
                 report["unmarked"].append(s["name"])
@@ -334,6 +390,7 @@ class SignSession:
         s["status"] = "accepted"
         s["attempts"] += 1
         s["accepted_at"] = datetime.now().isoformat(timespec="seconds")
+        self.data["last_accepted"] = s["folder"]
         self.save()
         return final
 
